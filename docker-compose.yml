@@ -1,0 +1,16 @@
+services:
+  ublockdns-android:
+    build: .
+    container_name: ublockdns-android-dashboard
+    ports:
+      - "10053:53/udp"
+      - "8080:8080"
+    volumes:
+      - ./config.yaml:/root/config.yaml
+      - ublockdns_android_data:/root/data
+    environment:
+      - GOMEMLIMIT=100MiB
+    restart: unless-stopped
+
+volumes:
+  ublockdns_android_data:
