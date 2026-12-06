@@ -1,15 +1,54 @@
-name: Build and Release Android APK
+name: Build, Test, and Release Android APK
 
 on:
   push:
     branches: [main]
+  pull_request:
 
 jobs:
+  test-go-and-ui:
+    name: Go Race Tests & React Console Checks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: 'go.mod'
+          cache: true
+
+      - name: Lint and Build React Frontend
+        working-directory: web
+        run: |
+          npm ci || npm install
+          npm run lint
+          npm run build
+
+      - name: Sync Embedded Web Assets
+        run: |
+          rm -rf internal/api/web_dist
+          mkdir -p internal/api/web_dist
+          cp -r web/dist/* internal/api/web_dist/
+
+      - name: Vet and Run Go Race Tests
+        run: |
+          go vet ./...
+          go test -race -count=1 ./...
+
   build:
+    name: Build Android APK
+    needs: test-go-and-ui
     runs-on: ubuntu-latest
     permissions:
       contents: write
-      
+
     steps:
       - name: Checkout Code
         uses: actions/checkout@v7
@@ -39,11 +78,12 @@ jobs:
       - name: Build React Frontend
         run: |
           cd web
-          npm install
+          npm ci || npm install
           npm run build
 
       - name: Move React Build to Go Embedded Filesystem
         run: |
+          rm -rf internal/api/web_dist
           mkdir -p internal/api/web_dist
           cp -r web/dist/* internal/api/web_dist/
 

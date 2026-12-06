@@ -13,3 +13,4 @@ data/
 android-app/app/build/
 *.apk
 *.aar
+.hallmark/

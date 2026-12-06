@@ -1,12 +1,16 @@
 param($url)
 
 # Remove the ublockdns:// prefix and any trailing slashes
-$action = $url -replace "^ublockdns://", ""
-$action = $action -replace "/$", ""
+$action = ($url -replace "^ublockdns://", "") -replace "/$", ""
+if ($action -ne "enable" -and $action -ne "disable") {
+    Write-Error "Invalid action."
+    exit 1
+}
+$safeUrl = "ublockdns://$action"
 
 # Require Administrator privileges
 if (-Not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Start-Process PowerShell -Verb RunAs -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" `"$url`""
+    Start-Process -FilePath "powershell.exe" -Verb RunAs -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", ('"{0}"' -f $PSCommandPath), $safeUrl)
     exit
 }
 
