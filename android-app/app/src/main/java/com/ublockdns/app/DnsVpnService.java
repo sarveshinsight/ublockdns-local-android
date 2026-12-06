@@ -5,12 +5,15 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.ServiceInfo;
 import android.net.VpnService;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
 import android.util.Log;
+
 import androidx.core.app.NotificationCompat;
 
 import java.io.FileInputStream;
@@ -28,9 +31,13 @@ public class DnsVpnService extends VpnService {
     private Handler mHandler;
     private Runnable mNotificationUpdater;
 
-    // Static reference so MainActivity can directly call disconnect
     private static DnsVpnService sInstance;
+    private static volatile long startTimeElapsedMs = 0L;
     public static final AtomicBoolean isRunning = new AtomicBoolean(false);
+
+    public static long getStartTimeElapsedMs() {
+        return startTimeElapsedMs;
+    }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -41,10 +48,14 @@ public class DnsVpnService extends VpnService {
         }
 
         sInstance = this;
+        BackendLease.acquire(this, BackendLease.HOLDER_VPN, null);
         isRunning.set(true);
+        if (startTimeElapsedMs == 0L) {
+            startTimeElapsedMs = SystemClock.elapsedRealtime();
+        }
+        Mobile.setVpnRunning(true);
 
         createNotificationChannel();
-        
         updateNotification();
 
         if (mHandler == null) {
@@ -61,10 +72,8 @@ public class DnsVpnService extends VpnService {
             mHandler.postDelayed(mNotificationUpdater, 5 * 60 * 1000);
         }
 
-        // Clean up any existing worker/thread completely before starting a new one
         stopActiveWorker();
 
-        // Create and start a fresh worker
         mWorker = new VpnWorker();
         mThread = new Thread(mWorker, "DnsVpnThread");
         mThread.start();
@@ -75,11 +84,11 @@ public class DnsVpnService extends VpnService {
     private void updateNotification() {
         Intent activityIntent = new Intent(this, MainActivity.class);
         PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, activityIntent, PendingIntent.FLAG_IMMUTABLE);
-        
+
         Intent disconnectIntent = new Intent(this, DnsVpnService.class);
         disconnectIntent.setAction("ACTION_DISCONNECT");
         PendingIntent pDisconnectIntent = PendingIntent.getService(this, 0, disconnectIntent, PendingIntent.FLAG_IMMUTABLE);
-        
+
         String notifText = Mobile.getNotificationText();
 
         Notification notification = new NotificationCompat.Builder(this, "VPN_CHANNEL_ID")
@@ -96,7 +105,12 @@ public class DnsVpnService extends VpnService {
         if (manager != null) {
             manager.notify(1, notification);
         }
-        startForeground(1, notification);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(1, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else {
+            startForeground(1, notification);
+        }
     }
 
     private void createNotificationChannel() {
@@ -115,12 +129,12 @@ public class DnsVpnService extends VpnService {
 
     private void stopActiveWorker() {
         if (mWorker != null) {
-            mWorker.stop(); // This closes the FD, unblocking the thread
+            mWorker.stop();
         }
         if (mThread != null) {
             mThread.interrupt();
             try {
-                mThread.join(2000); // Wait for it to die cleanly
+                mThread.join(2000);
             } catch (InterruptedException e) {
                 Log.w(TAG, "Interrupted while joining old thread");
             }
@@ -135,6 +149,8 @@ public class DnsVpnService extends VpnService {
     public void disconnect() {
         Log.i(TAG, "disconnect() called");
         isRunning.set(false);
+        startTimeElapsedMs = 0L;
+        Mobile.setVpnRunning(false);
 
         if (mHandler != null && mNotificationUpdater != null) {
             mHandler.removeCallbacks(mNotificationUpdater);
@@ -143,6 +159,12 @@ public class DnsVpnService extends VpnService {
 
         stopActiveWorker();
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            stopForeground(STOP_FOREGROUND_REMOVE);
+        } else {
+            stopForeground(true);
+        }
+        BackendLease.release(BackendLease.HOLDER_VPN);
         stopSelf();
         sInstance = null;
     }
@@ -153,6 +175,8 @@ public class DnsVpnService extends VpnService {
     public static void requestDisconnect() {
         Log.i(TAG, "requestDisconnect() called, sInstance=" + sInstance);
         isRunning.set(false);
+        startTimeElapsedMs = 0L;
+        Mobile.setVpnRunning(false);
         if (sInstance != null) {
             sInstance.disconnect();
         }
@@ -162,7 +186,14 @@ public class DnsVpnService extends VpnService {
     public void onDestroy() {
         Log.i(TAG, "onDestroy() called");
         isRunning.set(false);
+        startTimeElapsedMs = 0L;
+        Mobile.setVpnRunning(false);
+        if (mHandler != null && mNotificationUpdater != null) {
+            mHandler.removeCallbacks(mNotificationUpdater);
+            mHandler = null;
+        }
         stopActiveWorker();
+        BackendLease.release(BackendLease.HOLDER_VPN);
         sInstance = null;
         super.onDestroy();
     }
@@ -179,7 +210,6 @@ public class DnsVpnService extends VpnService {
 
         public void stop() {
             mStopping = true;
-            // Closing the FD is the ONLY way to unblock FileInputStream.read() in Android
             if (mLocalInterface != null) {
                 try {
                     mLocalInterface.close();
@@ -195,7 +225,11 @@ public class DnsVpnService extends VpnService {
                 mLocalInterface = configure();
                 if (mLocalInterface == null) {
                     Log.e(TAG, "Failed to establish VPN interface");
-                    if (mWorker == this) isRunning.set(false);
+                    if (mWorker == this) {
+                        isRunning.set(false);
+                        startTimeElapsedMs = 0L;
+                        Mobile.setVpnRunning(false);
+                    }
                     return;
                 }
 
@@ -213,7 +247,6 @@ public class DnsVpnService extends VpnService {
                             out.write(responseBytes);
                         }
                     } else if (length < 0) {
-                        // EOF
                         break;
                     }
                 }
@@ -222,10 +255,14 @@ public class DnsVpnService extends VpnService {
                     Log.e(TAG, "VPN loop error", e);
                 }
             } finally {
+                final boolean wasStopping = mStopping;
                 stop();
-                // Only update global state if this is still the active worker
-                if (mWorker == this && !mStopping) {
+                if (mWorker == this && !wasStopping) {
                     isRunning.set(false);
+                    startTimeElapsedMs = 0L;
+                    Mobile.setVpnRunning(false);
+                    BackendLease.release(BackendLease.HOLDER_VPN);
+                    stopSelf();
                 }
             }
         }
@@ -234,10 +271,13 @@ public class DnsVpnService extends VpnService {
             try {
                 Builder builder = new Builder();
                 builder.setSession("UblockDNS")
-                       .addAddress("10.0.0.2", 24)
-                       .addDnsServer("10.0.0.1")
-                       .addRoute("10.0.0.1", 32)
-                       .setBlocking(true);
+                        .addAddress("10.0.0.2", 24)
+                        .addDnsServer("10.0.0.1")
+                        .addRoute("10.0.0.1", 32)
+                        .addAddress("fd00:7562:6c6f::2", 120)
+                        .addDnsServer("fd00:7562:6c6f::1")
+                        .addRoute("fd00:7562:6c6f::1", 128)
+                        .setBlocking(true);
 
                 return builder.establish();
             } catch (Exception e) {

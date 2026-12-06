@@ -4,12 +4,16 @@ services:
     container_name: ublockdns-android-dashboard
     ports:
       - "10053:53/udp"
+      - "10053:53/tcp"
       - "8080:8080"
     volumes:
       - ./config.yaml:/root/config.yaml
       - ublockdns_android_data:/root/data
     environment:
       - GOMEMLIMIT=100MiB
+      - UBLOCKDNS_API_ADDR=0.0.0.0:8080
+      - UBLOCKDNS_ALLOWED_HOSTS=${UBLOCKDNS_ALLOWED_HOSTS:-localhost,127.0.0.1,::1}
+      - UBLOCKDNS_PASSCODE=${UBLOCKDNS_PASSCODE:-}
     restart: unless-stopped
 
 volumes:

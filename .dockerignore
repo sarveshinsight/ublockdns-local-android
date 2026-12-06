@@ -1,4 +1,11 @@
-web/node_modules
-web/dist
-.git
-data
+.git/
+.hallmark/
+data/
+web/node_modules/
+*.apk
+*.aar
+*.jar
+android-app/app/build/
+android-app/.gradle/
+android-app/app/libs/*.aar
+*.db*
